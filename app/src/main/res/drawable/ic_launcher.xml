@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path android:fillColor="#8A9088" android:pathData="M0,0h48v48h-48z" />
+    <path android:fillColor="#A9ADA3" android:pathData="M3,3h20v20h-20z M25,3h20v20h-20z M3,25h20v20h-20z M25,25h20v20h-20z" />
+    <path android:fillColor="#30BE9A" android:pathData="M38,33l4,4l-4,4l-4,-4z" />
+    <!-- pistolet a l'encre -->
+    <path android:fillColor="#101014" android:pathData="M5,14h29l2,2v7h-15l-2,3l-1,14h-10l1,-15h-4z" />
+    <path android:fillColor="#101014" android:pathData="M19,23q1,7 -4,7v-2q3,0 2.5,-5z" />
+    <path android:fillColor="#E8B84A" android:pathData="M7,16.5h26v1.8h-26z" />
+    <path android:fillColor="#E8B84A" android:pathData="M10.5,30h6l-0.2,2h-6z M10.2,34h6l-0.2,2h-6z" />
+    <!-- flamme de bouche -->
+    <path android:fillColor="#FF8C28" android:pathData="M37,18.5l8,-5l-3,5l5,1l-5,1.5l3,5l-8,-5z" />
+    <path android:fillColor="#FFF0BE" android:pathData="M37,18.5l4,-1.5l-1.5,2l2.5,0.5l-2.5,0.8l1.5,2z" />
+</vector>

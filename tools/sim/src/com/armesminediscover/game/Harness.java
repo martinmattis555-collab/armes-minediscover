@@ -1,0 +1,1367 @@
+package com.armesminediscover.game;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.view.MotionEvent;
+
+import javax.imageio.ImageIO;
+import java.io.File;
+import java.util.Random;
+
+/** Banc d'essai hors telephone : captures d'ecran et parties automatiques. */
+public class Harness {
+    static GameView v;
+    static Bitmap screen;
+    static Canvas canvas;
+    static int W = 720, H = 1600;
+    static Random r = new Random(4);
+    /** Vrai : le robot ne fait que choisir et diriger, c'est l'ecran de jeu qui fait avancer la partie. */
+    static boolean noUpdate;
+    static int arenaFrames;
+
+    static void frame(float dt) {
+        v.frame(canvas, dt);
+    }
+
+    static void shot(String name) throws Exception {
+        java.awt.Graphics2D gg = screen.im.createGraphics();
+        gg.setComposite(java.awt.AlphaComposite.Src);
+        gg.setColor(java.awt.Color.BLACK);
+        gg.fillRect(0, 0, W, H);
+        gg.dispose();
+        int keep = v.g.state;
+        boolean anim = v.screen != GameView.PLAY || keep != Game.RUN || v.paused;
+        for (int i = 0; anim && i < 110; i++) frame(0.016f);
+        frame(0.016f);
+        ImageIO.write(screen.im, "png", new File("shots/" + name + ".png"));
+    }
+
+    /** Capture immediate, sans attendre la fin des animations d'apparition. */
+    static void shotNow(String name, int frames) throws Exception {
+        for (int i = 0; i < frames; i++) frame(0.016f);
+        ImageIO.write(screen.im, "png", new File("shots/" + name + ".png"));
+    }
+
+    /** Laisse passer du vrai temps (reseau) en continuant de dessiner. */
+    static void netWait(int n) throws Exception {
+        for (int i = 0; i < n; i++) {
+            frame(0.016f);
+            Thread.sleep(10);
+        }
+    }
+
+    /** Ramene le robot dans l'arene s'il en sort. */
+    static void stay(Game g) {
+        float dx = g.px - g.arenaX, dy = g.py - g.arenaY, d = (float) Math.sqrt(dx * dx + dy * dy);
+        if (g.arena > 0 && g.arena < 4 && d > g.arenaR - 60) {
+            g.px = g.arenaX + dx / d * (g.arenaR - 60);
+            g.py = g.arenaY + dy / d * (g.arenaR - 60);
+        }
+    }
+
+    static boolean hasChest(Game g) {
+        for (int i = 0; i < g.picks.size(); i++) if (g.picks.get(i).type == Game.PK_CHEST) return true;
+        return false;
+    }
+
+    static void tap(float x, float y) {
+        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, x * v.sc, y * v.sc));
+        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, x * v.sc, y * v.sc));
+        for (int i = 0; i < 4; i++) frame(0.016f);
+    }
+
+    static void drag(float x, float y0, float y1) {
+        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, x * v.sc, y0 * v.sc));
+        for (int i = 1; i <= 8; i++) v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, x * v.sc, (y0 + (y1 - y0) * i / 8f) * v.sc));
+        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, x * v.sc, y1 * v.sc));
+        frame(0.016f);
+    }
+
+    /** Robot : esquive les ennemis, les tirs et les dangers proches, va chercher l'experience, choisit au hasard. */
+    static void bot(Game g, float dt, boolean god) {
+        if (g.state == Game.LEVELUP) {
+            g.choose(r.nextInt(g.nChoice));
+            return;
+        }
+        if (g.state == Game.EVOLVE) {
+            g.chooseEvo(r.nextInt(3));
+            return;
+        }
+        if (g.state == Game.CHEST) {
+            g.chooseArtifact(r.nextInt(g.nArt));
+            return;
+        }
+        float ax = 0, ay = 0;
+        for (int i = 0; i < g.enemies.size(); i++) {
+            Game.Enemy e = g.enemies.get(i);
+            float dx = g.px - e.x, dy = g.py - e.y, d2 = dx * dx + dy * dy;
+            float rng = 95 + e.r * 2;
+            if (d2 < rng * rng) {
+                float d = (float) Math.sqrt(d2) + 1;
+                float w = (rng - d) / rng;
+                ax += dx / d * w * 3;
+                ay += dy / d * w * 3;
+            }
+        }
+        for (int i = 0; i < g.eshots.size(); i++) {
+            Game.EShot e = g.eshots.get(i);
+            float dx = g.px - e.x, dy = g.py - 24 - e.y, d2 = dx * dx + dy * dy;
+            if (d2 < 90 * 90) {
+                float d = (float) Math.sqrt(d2) + 1;
+                ax += -e.vy / 200f * 1.5f + dx / d;
+                ay += e.vx / 200f * 1.5f + dy / d;
+            }
+        }
+        for (int i = 0; i < g.hazards.size(); i++) {
+            Game.Hazard h = g.hazards.get(i);
+            float dx = g.px - h.x, dy = g.py - h.y, d2 = dx * dx + dy * dy;
+            if (d2 < (h.r + 30) * (h.r + 30)) {
+                float d = (float) Math.sqrt(d2) + 1;
+                ax += dx / d * 3;
+                ay += dy / d * 3;
+            }
+        }
+        float best = 1e9f, gx = 0, gy = 0;
+        for (int i = 0; i < g.picks.size(); i++) {
+            Game.Pick p = g.picks.get(i);
+            float dx = p.x - g.px, dy = p.y - g.py, d2 = dx * dx + dy * dy;
+            if (d2 < best && d2 < 450 * 450) {
+                best = d2;
+                gx = dx;
+                gy = dy;
+            }
+        }
+        if (best < 1e8f) {
+            float d = (float) Math.sqrt(best) + 1;
+            ax += gx / d * 0.8f;
+            ay += gy / d * 0.8f;
+        } else {
+            ax += (float) Math.cos(g.time * 0.3f) * 0.3f;
+            ay += (float) Math.sin(g.time * 0.3f) * 0.3f;
+        }
+        float d = (float) Math.sqrt(ax * ax + ay * ay) + 0.001f;
+        g.joyX = ax / d;
+        g.joyY = ay / d;
+        if (god) {
+            g.inv = 1f;
+            g.hp = g.maxHp;
+        }
+        // arene de boss : le robot reste dans le cercle, et un combat qui s'eternise est abrege pour que les essais finissent
+        stay(g);
+        if (g.arena == 2 && g.boss != null) {
+            if (++arenaFrames > 1800) g.boss.hp -= g.boss.maxHp * 0.01f;
+        } else {
+            arenaFrames = 0;
+        }
+        if (noUpdate) return;
+        g.update(dt);
+        if (Float.isNaN(g.px) || Float.isNaN(g.hp)) throw new RuntimeException("NaN at t=" + g.time);
+    }
+
+    static void sim(float seconds, boolean god) {
+        Game g = v.g;
+        while (g.time < seconds && g.state != Game.DEAD) bot(g, 0.0166f, god);
+    }
+
+    static String build(Game g) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < Data.N_SPELL; i++) if (g.sp[i] > 0) b.append(Data.SPELL[i]).append(' ').append(g.sp[i]).append(", ");
+        return b.toString();
+    }
+
+    public static void main(String[] a) throws Exception {
+        String mode = a.length > 0 ? a[0] : "shots";
+        if (a.length > 2) {
+            W = Integer.parseInt(a[1]);
+            H = Integer.parseInt(a[2]);
+        }
+        v = new GameView(new Context());
+        // les essais se font en francais, sauf demande contraire
+        v.sv.lang = Lang.FR;
+        Lang.set(Lang.FR);
+        v.w = W;
+        v.h = H;
+        v.onSizeChanged(W, H, 0, 0);
+        screen = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+        canvas = new Canvas(screen);
+        canvas.setFast(!"slow".equals(System.getProperty("draw")));
+        float VH = v.VH;
+        if (mode.equals("bench")) {
+            // vitesse d'affichage : temps moyen par image dans un menu, puis en partie a 1, 3 et 6 minutes
+            v.sv.classes = 63;
+            for (int i = 0; i < 60; i++) frame(0.016f);
+            long t = System.nanoTime();
+            for (int i = 0; i < 100; i++) frame(0.016f);
+            System.out.printf("accueil : %.1f ms/image%n", (System.nanoTime() - t) / 1e8);
+            v.g.start(0);
+            v.screen = GameView.PLAY;
+            Game g = v.g;
+            for (int mark : new int[]{60, 180, 360}) {
+                while (g.time < mark) bot(g, 0.0166f, true);
+                for (int i = 0; i < 40; i++) { bot(g, 0.0166f, true); frame(0f); }
+                t = System.nanoTime();
+                long upd = 0;
+                for (int i = 0; i < 100; i++) { long u = System.nanoTime(); bot(g, 0.0166f, true); upd += System.nanoTime() - u; frame(0f); }
+                System.out.printf("partie %d s : %.1f ms/image (dont logique %.1f) ennemis=%d particules=%d%n", mark, (System.nanoTime() - t) / 1e8, upd / 1e8, g.enemies.size(), g.ps.n);
+            }
+            return;
+        }
+        if (mode.equals("sim")) {
+            for (int realm = 0; realm < Data.N_REALM; realm++) {
+                for (int cls = 0; cls < Data.N_CLASS; cls++) {
+                    boolean god = (realm + cls) % 2 == 0;
+                    v.sv.cls = cls;
+                    v.sv.classes = 63;
+                    long t0 = System.currentTimeMillis();
+                    v.g.start(realm);
+                    int maxE = 0, maxP = 0;
+                    Game g = v.g;
+                    while (g.time < (god ? 420 : 300) && g.state != Game.DEAD) {
+                        bot(g, 0.0166f, god);
+                        maxE = Math.max(maxE, g.enemies.size());
+                        maxP = Math.max(maxP, g.ps.n);
+                        if (((int) (g.time * 60)) % 600 == 0) frame(0.0f);
+                    }
+                    System.out.printf("realm %d cls %d god=%b t=%.0f lvl=%d kills=%d maxE=%d maxPart=%d bossKilled=%b coins=%d ms=%d | %s%n", realm, cls, god, g.time, g.level, g.kills, maxE, maxP,
+                            g.bossKilled, g.runCoins, System.currentTimeMillis() - t0, build(g));
+                }
+            }
+            return;
+        }
+        if (mode.equals("stats")) {
+            int realm = Integer.parseInt(a[3]);
+            boolean god = a[4].equals("god");
+            for (int cls = 0; cls < Data.N_CLASS; cls++) {
+                StringBuilder sb = new StringBuilder("cls " + cls + ": ");
+                float sumT = 0;
+                int runs = god ? 1 : 4;
+                for (int k = 0; k < runs; k++) {
+                    v.sv.cls = cls;
+                    v.sv.classes = 63;
+                    v.g.start(realm);
+                    Game g = v.g;
+                    int next = 60;
+                    while (g.time < 600 && g.state != Game.DEAD) {
+                        bot(g, 0.0166f, god);
+                        if (g.time >= next && k == 0) {
+                            sb.append(String.format("[%d:%02d L%d k%d e%d hp%.0f] ", next / 60, next % 60, g.level, g.kills, g.enemies.size(), g.hp));
+                            next += next < 240 ? 60 : 120;
+                        }
+                    }
+                    sumT += g.time;
+                    if (k == 0) sb.append(" | ").append(build(g)).append(g.bossKilled ? " BOSS-KILLED" : "");
+                }
+                System.out.println(sb + String.format(" || avg survie %.0f s", sumT / runs));
+            }
+            return;
+        }
+        if (mode.equals("events")) {
+            v.sv.classes = 63;
+            v.sv.realmsOpen = 5;
+            v.sv.potions = 1;
+            for (int realm = 0; realm < 5; realm++) {
+                v.sv.cls = (realm + 1) % 6;
+                v.g.start(realm);
+                v.screen = GameView.PLAY;
+                Game g = v.g;
+                sim(40, true);
+                if (realm == 0) {
+                    g.shrineOn = true;
+                    g.shrineX = g.px + 120;
+                    g.shrineY = g.py - 260;
+                    g.shrineT = 30;
+                    g.shrineHold = 1.2f;
+                    g.pick(Game.PK_CHEST, g.px - 170, g.py - 120, 1);
+                    g.pick(Game.PK_HEART, g.px - 60, g.py + 150, 20);
+                    g.pick(Game.PK_MAGNET, g.px + 40, g.py + 190, 1);
+                    g.pick(Game.PK_GEM, g.px + 120, g.py + 150, 2);
+                    for (int i = 0; i < 4; i++) g.hazard(g.px - 200 + i * 130, g.py + 330, 80, 0.5f + i * 0.4f, 10, Data.FEU);
+                    g.spawn(Data.ROSTER[realm][2], g.px + 230, g.py + 40, true);
+                    Game.Enemy c = g.spawn(6, g.px - 220, g.py + 60, false);
+                    c.state = 1;
+                    c.st = 0.4f;
+                    for (int i = 0; i < 6; i++) g.update(0.016f);
+                } else {
+                    sim(60 + realm * 25, true);
+                    if (realm == 2) {
+                        g.wTarget = g.wAmount = 1;
+                        g.weather = 2;
+                        g.weatherT = 60;
+                    }
+                    if (realm == 3) {
+                        g.wTarget = g.wAmount = 0.8f;
+                        g.weather = 1;
+                        g.weatherT = 60;
+                    }
+                    if (realm == 4) {
+                        g.wTarget = g.wAmount = 1;
+                        g.weather = 2;
+                        g.weatherT = 60;
+                        g.dayT = 110;
+                    }
+                    sim(g.time + 4, true);
+                }
+                shot("ev" + realm);
+            }
+            v.g.inv = 0;
+            v.g.hp = 1;
+            v.g.revives = 0;
+            Game g = v.g;
+            g.spawn(0, g.px + 5, g.py, false);
+            for (int i = 0; i < 30 && g.state == Game.RUN; i++) g.update(0.016f);
+            System.out.println("apres coup fatal : state=" + g.state + " hp=" + g.hp + " potions=" + v.sv.potions + " banner=" + g.banner);
+            shot("revive");
+            return;
+        }
+        if (mode.equals("mp")) {
+            // partie a deux contre un serveur relais local : l'hote et un invite, chacun avec son ecran et son robot
+            String url = a.length > 3 ? a[3] : "ws://127.0.0.1:18123/";
+            int secs = a.length > 4 ? Integer.parseInt(a[4]) : 60;
+            final GameView[] vs = {v, new GameView(new Context())};
+            vs[1].w = W;
+            vs[1].h = H;
+            vs[1].onSizeChanged(W, H, 0, 0);
+            Bitmap scr2 = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+            Canvas[] cs = {canvas, new Canvas(scr2)};
+            cs[1].setFast(true);
+            Bitmap[] scr = {screen, scr2};
+            String[] who = {"HOTE", "INVITE"};
+            for (int k = 0; k < 2; k++) {
+                vs[k].lobbyUrl = url;
+                vs[k].sv.pseudo = who[k];
+                vs[k].sv.mpDiff = 1;
+            }
+            java.util.function.IntConsumer run = n -> {
+                for (int i = 0; i < n; i++) {
+                    for (int k = 0; k < 2; k++) vs[k].frame(cs[k], 0.016f);
+                    try { Thread.sleep(4); } catch (InterruptedException e) { }
+                }
+            };
+            java.util.function.BiConsumer<Integer, float[]> tapK = (k, xy) -> {
+                vs[k].onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, xy[0] * vs[k].sc, xy[1] * vs[k].sc));
+                vs[k].onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, xy[0] * vs[k].sc, xy[1] * vs[k].sc));
+                run.accept(5);
+            };
+            run.accept(3);
+            tapK.accept(0, new float[]{360, VH - 254});
+            tapK.accept(1, new float[]{360, VH - 254});
+            run.accept(120);
+            tapK.accept(0, new float[]{586, 336});
+            tapK.accept(0, new float[]{360, 436});
+            run.accept(60);
+            vs[1].lobby.refresh();
+            run.accept(60);
+            tapK.accept(1, new float[]{300, 640});
+            run.accept(60);
+            System.out.println("salle : hote " + vs[0].lobby.inRoom() + " " + java.util.Arrays.toString(vs[0].lobby.names) + ", invite dedans " + vs[1].lobby.inRoom() + ", difficulte " + vs[0].lobby.diff);
+            float by = Math.max(688 + 44 + 96 + 70, VH - 200);
+            tapK.accept(0, new float[]{360, by + 40});
+            run.accept(60);
+            System.out.println("depart : ecrans " + vs[0].screen + "/" + vs[1].screen + " (7 = jeu), a plusieurs " + (vs[0].g.mp != null) + "/" + (vs[1].g.mp != null) + ", hote ? " + (vs[0].g.mp != null && vs[0].g.mp.host) + "/" + (vs[1].g.mp != null && vs[1].g.mp.host) + ", difficulte en jeu " + vs[0].g.diff + "/" + vs[1].g.diff);
+            Game gh = vs[0].g, gg = vs[1].g;
+            // l'invite porte des rochers et des etoiles, l'hote des etoiles : chacun doit voir ceux de l'autre
+            gg.sp[Data.S_BOULDER] = 3;
+            gg.star = 4;
+            gh.star = 2;
+            noUpdate = true;
+            int next = 15, lvStops = 0;
+            long t0 = System.currentTimeMillis();
+            boolean downSeen = false, backSeen = false;
+            while (gh.time < secs && gh.state != Game.DEAD && gg.state != Game.DEAD) {
+                for (int k = 0; k < 2; k++) {
+                    Game g = vs[k].g;
+                    boolean god = !(k == 1 && gh.time > secs - 28 && !backSeen);
+                    if (k == 1 && !god && !downSeen && !g.down) {
+                        // on laisse tomber l'invite une fois pour verifier la chute et le retour
+                        g.inv = 0;
+                        g.hp = Math.min(g.hp, 3);
+                        g.revives = 0;
+                        vs[k].sv.potions = 0;
+                        if (!g.enemies.isEmpty()) {
+                            Game.Enemy e = g.enemies.get(0);
+                            g.px = e.x;
+                            g.py = e.y;
+                        }
+                    }
+                    if (g.state != Game.RUN) lvStops++;
+                    bot(g, 0.016f, god);
+                    vs[k].keyX = g.joyX;
+                    vs[k].keyY = g.joyY;
+                }
+                if (gg.down) downSeen = true;
+                if (downSeen && !gg.down) backSeen = true;
+                run.accept(1);
+                if (gh.time >= next) {
+                    next += 15;
+                    int match = 0;
+                    double err = 0;
+                    for (int i = 0; i < gg.enemies.size(); i++) {
+                        Game.Enemy e = gg.enemies.get(i), o = gh.mp.byId[e.id];
+                        if (o == null || e.dead) continue;
+                        match++;
+                        err += Math.hypot(e.x - o.x, e.y - o.y);
+                    }
+                    System.out.printf("t=%.0f/%.0f s  monstres %d/%d (ecart moyen %.0f)  niveaux %d/%d  vaincus %d/%d  etats recus %d  degats de l'invite recus %d coups, %.0f pts  joueurs vus %d/%d  ecart mage %.0f%n",
+                            gh.time, gg.time, gh.enemies.size(), gg.enemies.size(), match == 0 ? 0 : err / match, gh.level, gg.level, gh.kills, gg.kills,
+                            gg.mp.snaps, gh.mp.hitsIn, gh.mp.dmgIn, gh.mp.count(), gg.mp.count(), Math.hypot(gh.mp.mates[1].x - gg.px, gh.mp.mates[1].y - gg.py));
+                }
+            }
+            System.out.println("effets autour de l'invite vus par l'hote : rochers niveau " + gh.mp.mates[1].rockLv + " (reel " + gg.sp[Data.S_BOULDER] + "), etoiles " + gh.mp.mates[1].star + " (reel " + gg.star + ") ; etoiles de l'hote vues par l'invite : " + gg.mp.mates[0].star + " (reel " + gh.star + ")");
+            System.out.println("sorts des equipiers vus (max a la fois) : chez l'hote " + gh.mp.fxSeen + ", chez l'invite " + gg.mp.fxSeen);
+            System.out.println("chute de l'invite vue : " + downSeen + ", retour en jeu : " + backSeen + ", temps reel " + (System.currentTimeMillis() - t0) / 1000 + " s, choix faits pendant que le monde continue : " + (lvStops > 0));
+            run.accept(2);
+            ImageIO.write(scr[0].im, "png", new File("shots/mp_hote.png"));
+            ImageIO.write(scr[1].im, "png", new File("shots/mp_invite.png"));
+            // l'hote abandonne : la partie de l'invite doit se terminer aussi
+            gh.finish();
+            run.accept(90);
+            System.out.println("hote parti : etat hote " + gh.state + ", etat invite " + gg.state + " (2 = fin), connexions fermees " + (vs[0].lobby == null) + "/" + (vs[1].lobby == null));
+            ImageIO.write(scr[1].im, "png", new File("shots/mp_fin.png"));
+            System.exit(0);
+        }
+        if (mode.equals("new")) {
+            // nouveautes : sacs de pieces, dissoudre, royaumes en grand, classique 12:00, limite de 8 pouvoirs, fusions
+            v.sv.gems = 900;
+            v.sv.coins = 100;
+            frame(0.016f);
+            tap(100, VH - 110);
+            shot("n_boutique");
+            tap(132, 350);
+            tap(360, 350);
+            tap(590, 350);
+            System.out.println("boutique : pieces=" + v.sv.coins + " (attendu 100+3000+22000+78000 = 103100), gemmes=" + v.sv.gems + " (attendu 900-825 = 75)");
+            tap(590, 350);
+            System.out.println("sans assez de gemmes : pieces=" + v.sv.coins + ", gemmes=" + v.sv.gems);
+            tap(54, 58);
+            // ADN
+            v.sv.adn = 10;
+            tap(270, VH - 110);
+            { float[] at = v.labScreen(0); tap(at[0], at[1]); }
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            tap(360, VH - 68);
+            tap(200, VH - 68);
+            int t0 = v.sv.talent[Data.TAB_NODES[0][0]];
+            System.out.println("ADN apres 2 recherches : rang=" + t0 + " points=" + v.sv.adn);
+            shot("n_adn");
+            tap(525, VH - 68);
+            System.out.println("apres Dissoudre : rang=" + v.sv.talent[Data.TAB_NODES[0][0]] + " points=" + v.sv.adn);
+            tap(525, VH - 68);
+            System.out.println("apres 2e Dissoudre : rang=" + v.sv.talent[Data.TAB_NODES[0][0]] + " points=" + v.sv.adn + " (points de depart : 10)");
+            tap(54, 58);
+            // royaumes
+            tap(360, VH - 370);
+            shot("n_royaume0");
+            float arrowY = 190;
+            tap(630, arrowY);
+            shot("n_royaume1");
+            tap(90, arrowY);
+            tap(200, VH - 105);
+            Game g = v.g;
+            System.out.println("Jouer classique : ecran=" + v.screen + " sans limite=" + g.endless);
+            noUpdate = false;
+            int maxP = 0;
+            while (g.state != Game.DEAD && g.time < 800) {
+                bot(g, 0.0166f, true);
+                maxP = Math.max(maxP, g.powers());
+                if (g.time > 30 && g.time < 30.02f) { frame(0.001f); shot("n_classique"); }
+            }
+            for (int i = 0; i < 20; i++) frame(0.016f);
+            shot("n_victoire");
+            System.out.println("classique : fin a " + Data.clock((int) g.time) + ", victoire=" + g.won + ", royaumes ouverts=" + v.sv.realmsOpen + ", pouvoirs max=" + maxP + " (plus de limite), niveau " + g.level);
+            // infini : pas d'arret a 12:00
+            g.endless = true;
+            g.start(0);
+            while (g.state != Game.DEAD && g.time < 760) { bot(g, 0.0166f, true); maxP = Math.max(maxP, g.powers()); }
+            System.out.println("infini : a " + Data.clock((int) g.time) + " etat=" + g.state + " (0 = en jeu), pouvoirs max=" + maxP);
+            // fusion : deux sorts au niveau 7, puis un niveau
+            g.start(0);
+            v.screen = GameView.PLAY;
+            for (int i = 0; i < Data.N_SPELL; i++) g.sp[i] = 0;
+            int[] f = Data.FUSION[0];
+            g.sp[f[1]] = 6;
+            g.sp[f[2]] = 7;
+            g.level++;
+            g.pendingLv++;
+            g.rollChoices();
+            System.out.println("un seul sort au max : fusions pretes=" + g.nFusion);
+            g.sp[f[1]] = 7;
+            g.rollChoices();
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            shot("n_fusion_rang");
+            tap(360, VH - 48);
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            shot("n_livre");
+            System.out.println("bouton Voir les fusions : etat du jeu " + g.state + " (1 = choix toujours ouvert)");
+            tap(360, 60);
+            int rows = Data.FUSION.length;
+            float rhh = Math.max(112, Math.min(150, (VH - 300) / rows)), yb = Math.max(20, (VH - (150 + rows * (rhh + 10) + 90)) / 2) + 134 + rows * (rhh + 10);
+            tap(360, Math.min(VH - 86, yb + 8) + 35);
+            for (int i = 0; i < 30; i++) frame(0.016f);
+            float y0 = (VH - 80 - (210 + g.nChoice * 222 + 232)) / 2, rowY = y0 + 210 + g.nChoice * 222;
+            System.out.println("deux sorts au max : fusions pretes=" + g.nFusion + ", cartes=" + g.nChoice + ", pouvoirs=" + g.powers());
+            tap(668 - 92 + 44, rowY + 48);
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            shot("n_fusion_carte");
+            tap(240, Math.max(20, VH / 2 - 470) + 330 + 250 + 274 + 44);
+            for (int i = 0; i < 25; i++) frame(0.016f);
+            shot("n_fusion_eclat");
+            System.out.println("apres Fusionner : " + Data.SPELL[f[0]] + "=" + g.sp[f[0]] + ", " + Data.SPELL[f[1]] + "=" + g.sp[f[1]] + ", " + Data.SPELL[f[2]] + "=" + g.sp[f[2]] + ", etat=" + g.state + ", pouvoirs=" + g.powers());
+            for (int i = 0; i < 600; i++) bot(g, 0.0166f, true);
+            System.out.println("10 s de jeu avec la fusion : sans erreur, etat=" + g.state);
+            System.exit(0);
+        }
+        if (mode.equals("ray")) {
+            // rayon arcanique seul, a plusieurs moments de sa vie et pour chaque eveil
+            Game g = v.g;
+            g.start(0);
+            v.screen = GameView.PLAY;
+            for (int evo = 0; evo <= 3; evo++) {
+                for (int i = 0; i < Data.N_SPELL; i++) g.sp[i] = 0;
+                g.star = 0;
+                g.ray = evo == 0 ? 5 : 7;
+                g.rayEvo = evo;
+                g.lasers.clear();
+                int guard = 0;
+                while (g.lasers.isEmpty() && guard++ < 3000) { g.inv = 1; g.hp = g.maxHp; g.joyX = g.joyY = 0; g.update(0.016f); if (g.state != Game.RUN) bot(g, 0.016f, true); }
+                frame(0.001f);
+                shot("rayA" + evo);
+                for (int i = 0; i < (evo == 2 ? 30 : 20); i++) { g.inv = 1; g.update(0.016f); }
+                frame(0.001f);
+                shot("rayB" + evo);
+            }
+            System.exit(0);
+        }
+        if (mode.equals("demon")) {
+            // dix demons autour du mage pendant 20 s : ils ne doivent plus tirer
+            Game g = v.g;
+            g.start(2);
+            for (int i = 0; i < Data.N_SPELL; i++) g.sp[i] = 0;
+            for (int i = 0; i < 10; i++) g.spawn(15, g.px + 260 * (float) Math.cos(i * 0.628), g.py + 260 * (float) Math.sin(i * 0.628), false);
+            Game.Enemy d0 = g.enemies.get(g.enemies.size() - 1);
+            System.out.println("demon : vie " + d0.maxHp + ", vitesse " + d0.spd + ", degats " + d0.dmg);
+            int maxShots = 0;
+            float x0 = d0.x, y0 = d0.y;
+            for (int i = 0; i < 1200; i++) {
+                g.inv = 1;
+                g.hp = g.maxHp;
+                g.joyX = 1;
+                g.joyY = 0;
+                g.update(0.0166f);
+                if (g.state != Game.RUN) bot(g, 0.0166f, true);
+                int n = 0;
+                for (int j = 0; j < g.enemies.size(); j++) if (g.enemies.get(j).type == 15) n++;
+                if (n > 0 && i < 300) maxShots = Math.max(maxShots, g.eshots.size());
+            }
+            System.out.println("projectiles ennemis vus pendant les 5 premieres secondes (demons seuls) : " + maxShots);
+            System.exit(0);
+        }
+        if (mode.equals("langcheck")) {
+            // en anglais : liste des textes du code que la traduction laisse tels quels
+            Lang.set(Lang.EN);
+            java.util.List<String> all = java.nio.file.Files.readAllLines(java.nio.file.Paths.get(a[3]), java.nio.charset.StandardCharsets.UTF_8);
+            int same = 0;
+            java.io.PrintStream o = new java.io.PrintStream(System.out, true, "UTF-8");
+            for (String t : all) {
+                String e = Lang.tr(t);
+                if (e.equals(t)) { same++; o.println("= " + t); }
+                else if (a.length > 4) o.println(t + "  ->  " + e);
+            }
+            o.println(all.size() + " textes, " + same + " inchanges");
+            System.exit(0);
+        }
+        if (mode.equals("lang")) {
+            // tous les ecrans en anglais
+            v.sv.lang = Lang.EN;
+            Lang.set(Lang.EN);
+            v.sv.adn = 12;
+            v.sv.best[0] = 431;
+            int[] scr = {GameView.HOME, GameView.REALMS, GameView.SHOP, GameView.LAB, GameView.CHARS, GameView.WIKI, GameView.OPTS};
+            for (int k = 0; k < scr.length; k++) {
+                v.screen = scr[k];
+                for (int i = 0; i < 40; i++) frame(0.016f);
+                if (scr[k] == GameView.LAB) { float[] at = v.labScreen(0); tap(at[0], at[1]); for (int i = 0; i < 40; i++) frame(0.016f); }
+                shot("en" + k);
+            }
+            for (int t = 1; t < 6; t++) {
+                tap(12 + t * 116 + 58, 180);
+                shot("en_wiki" + t);
+            }
+            Game g = v.g;
+            g.endless = false;
+            g.start(0);
+            v.screen = GameView.PLAY;
+            for (int i = 0; i < 900; i++) bot(g, 0.0166f, true);
+            g.say("Roi liche approche !", 0xFFFFFFFF);
+            for (int i = 0; i < 5; i++) frame(0.016f);
+            shot("en_play");
+            g.level++;
+            g.pendingLv++;
+            g.rollChoices();
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            shot("en_level");
+            g.choose(0);
+            g.chestQueue = 1;
+            g.rollArtifacts();
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            shot("en_chest");
+            g.chooseArtifact(0);
+            v.onBack();
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            shot("en_pause");
+            v.onBack();
+            g.finish();
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            shot("en_over");
+            System.exit(0);
+        }
+        if (mode.equals("save")) {
+            // butin, cristaux poses sur la carte, puis sauvegarde et reprise d'une partie
+            Game g = v.g;
+            g.endless = true;
+            g.start(0);
+            v.screen = GameView.PLAY;
+            g.update(0.016f);
+            int ground = 0;
+            for (int i = 0; i < g.picks.size(); i++) if (g.picks.get(i).type == Game.PK_XP) ground++;
+            frame(0.016f);
+            shot("s_depart");
+            System.out.println("cristaux poses sur la carte au depart : " + ground);
+            int kills0 = 0, orbs = 0, hearts = 0, magnets = 0;
+            for (int n = 0; n < 4000; n++) {
+                g.picks.clear();
+                Game.Enemy e = g.spawn(0, g.px + 3000, g.py, false);
+                g.netKill(e);
+                g.removeEnemy(g.enemies.indexOf(e));
+                kills0++;
+                for (int i = 0; i < g.picks.size(); i++) {
+                    int t = g.picks.get(i).type;
+                    if (t == Game.PK_XP) orbs++;
+                    else if (t == Game.PK_HEART) hearts++;
+                    else if (t == Game.PK_MAGNET) magnets++;
+                }
+            }
+            System.out.printf("sur %d monstres : cristaux %.1f %%, coeurs %.2f %%, aimants %.2f %%%n", kills0, orbs * 100f / kills0, hearts * 100f / kills0, magnets * 100f / kills0);
+            g.start(1);
+            for (int i = 0; i < 9000; i++) bot(g, 0.0166f, true);
+            v.screen = GameView.PLAY;
+            v.saveRun();
+            String before = g.snapshot();
+            System.out.println("avant : " + Data.clock((int) g.time) + " niveau " + g.level + " vie " + (int) g.hp + "/" + (int) g.maxHp + " pouvoirs " + g.powers() + " artefacts " + g.artCount + " sauvegarde ecrite : " + (v.sv.run.length() > 0));
+            // comme si le jeu avait ete ferme : nouvel ecran, sauvegarde relue depuis le fichier
+            v = new GameView(new Context());
+            v.w = W;
+            v.h = H;
+            v.onSizeChanged(W, H, 0, 0);
+            v.sv.lang = Lang.FR;
+            Lang.set(Lang.FR);
+            for (int i = 0; i < 5; i++) frame(0.016f);
+            tap(360, VH - 370);
+            for (int i = 0; i < 30; i++) frame(0.016f);
+            shot("s_reprendre");
+            tap(360, VH / 2 - 250 + 334);
+            g = v.g;
+            String after = g.snapshot();
+            System.out.println("apres : ecran " + v.screen + " (7 = jeu) " + Data.clock((int) g.time) + " niveau " + g.level + " vie " + (int) g.hp + "/" + (int) g.maxHp + " pouvoirs " + g.powers() + " artefacts " + g.artCount + " royaume " + g.realm);
+            System.out.println("progression identique : " + before.equals(after));
+            if (!before.equals(after)) System.out.println(before + "\n" + after);
+            noUpdate = false;
+            for (int i = 0; i < 1800; i++) bot(g, 0.0166f, true);
+            System.out.println("30 s de jeu apres la reprise : sans erreur, monstres " + g.enemies.size() + ", etat " + g.state);
+            g.finish();
+            System.out.println("fin de partie : sauvegarde effacee = " + (v.sv.run.length() == 0));
+            v.screen = GameView.HOME;
+            for (int i = 0; i < 5; i++) frame(0.016f);
+            tap(360, VH - 370);
+            System.out.println("JOUER sans partie gardee : ecran " + v.screen + " (1 = royaumes)");
+            System.exit(0);
+        }
+        if (mode.equals("arena")) {
+            // combat de boss en arene : chrono arrete, zone noire, vague, pilier, artefact
+            Game g = v.g;
+            g.endless = true;
+            g.start(0);
+            v.screen = GameView.PLAY;
+            while (g.arena == 0 && g.time < 200) bot(g, 0.0166f, true);
+            float t0 = g.time;
+            System.out.println("arene ouverte a " + Data.clock((int) g.time) + ", phase " + g.arena + ", boss present " + (g.boss != null));
+            for (int i = 0; i < 20; i++) { g.inv = 1; g.joyX = g.joyY = 0; g.update(0.0166f); }
+            frame(0.001f);
+            shot("a_entree");
+            int n0 = g.enemies.size(), maxN = n0;
+            for (int i = 0; i < 900; i++) { bot(g, 0.0166f, true); maxN = Math.max(maxN, g.enemies.size()); }
+            System.out.println("15 s de combat : monstres " + n0 + " au debut, " + g.enemies.size() + " a la fin, jamais plus de " + maxN);
+            frame(0.001f);
+            shot("a_combat");
+            // hors du cercle : la vie doit baisser
+            float ox = g.px, oy = g.py;
+            g.px = g.arenaX + g.arenaR + 80;
+            g.hp = g.maxHp;
+            float hp0 = g.hp;
+            for (int i = 0; i < 120; i++) { g.joyX = g.joyY = 0; g.update(0.0166f); if (g.state != Game.RUN) bot(g, 0.0166f, false); }
+            frame(0.001f);
+            shot("a_dehors");
+            System.out.println("2 s dans la zone noire : vie " + (int) hp0 + " -> " + (int) g.hp);
+            g.px = ox;
+            g.py = oy;
+            int guard = 0;
+            while (g.arena == 2 && guard++ < 20000) { if (g.boss != null) g.boss.hp -= 12; bot(g, 0.0166f, true); stay(g); }
+            System.out.println("boss vaincu : phase " + g.arena + " (3 = vague), chrono " + Data.clock((int) g.time) + " (arrete depuis " + Data.clock((int) t0) + "), coffre au sol : " + hasChest(g));
+            float w0 = g.waveLeft;
+            int k0 = g.kills;
+            long steps = 0;
+            for (int i = 0; i < 300; i++) { bot(g, 0.0166f, true); stay(g); steps++; }
+            frame(0.001f);
+            shot("a_vague");
+            System.out.printf("vague : 5 s plus tard il reste %.1f s sur %.0f (%d monstres vaincus)%n", g.waveLeft, w0, g.kills - k0);
+            while (g.arena == 3 && steps++ < 20000) { bot(g, 0.0166f, true); stay(g); }
+            System.out.printf("vague finie en %.1f s de jeu, phase %d (4 = pilier), chrono %s%n", steps * 0.0166f, g.arena, Data.clock((int) g.time));
+            g.joyX = g.joyY = 0;
+            for (int i = 0; i < 30; i++) { g.inv = 1; g.update(0.0166f); }
+            frame(0.001f);
+            shot("a_pilier");
+            int before = g.artCount;
+            g.px = g.pillarX;
+            g.py = g.pillarY;
+            g.update(0.0166f);
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            shot("a_artefact");
+            System.out.println("sur le pilier : etat " + g.state + " (3 = choix d'artefact), phase " + g.arena + ", chrono reparti : " + (g.time > t0));
+            g.chooseArtifact(0);
+            System.out.println("artefacts : " + before + " -> " + g.artCount);
+            for (int i = 0; i < 12000 && g.state != Game.DEAD; i++) bot(g, 0.0166f, true);
+            System.out.println("suite de la partie : " + Data.clock((int) g.time) + ", phase " + g.arena + ", boss vaincus " + g.bossCount);
+            System.exit(0);
+        }
+        if (mode.equals("cultist")) {
+            Game g = v.g;
+            g.start(2);
+            for (int i = 0; i < Data.N_SPELL; i++) g.sp[i] = 0;
+            g.enemies.clear();
+            Game.Enemy c = g.spawn(14, g.px + 250, g.py, false);
+            c.cd = 0.1f;
+            int most = 0;
+            for (int i = 0; i < 120; i++) { g.inv = 1; g.joyX = g.joyY = 0; g.update(0.0166f); most = Math.max(most, g.eshots.size()); }
+            System.out.println("cultiste : boules tirees d'un coup = " + most);
+            System.exit(0);
+        }
+        if (mode.equals("ffx")) {
+            // chaque fusion seule, avec des monstres autour, capturee au moment de son effet
+            Game g = v.g;
+            v.screen = GameView.PLAY;
+            int[] fus = {Data.F_ERUPTION, Data.F_BLIZZARD, Data.F_BLACKHOLE, Data.F_JUDGMENT, Data.F_PLASMA, Data.F_AVALANCHE};
+            int[] want = {Game.FF_ERUPT, 0, Game.FF_HOLE, Game.FF_JUDGE, Game.FF_PLASMA, Game.FF_SNOW};
+            for (int q = 0; q < fus.length; q++) {
+                g.endless = true;
+                g.start(0);
+                for (int i = 0; i < Data.N_SPELL; i++) g.sp[i] = 0;
+                g.star = g.ray = 0;
+                g.sp[fus[q]] = 1;
+                g.enemies.clear();
+                for (int i = 0; i < 26; i++) {
+                    double an = i * 0.2417 * 2 + 0.3;
+                    Game.Enemy e = g.spawn(3, g.px + (float) Math.cos(an) * (150 + (i % 5) * 45), g.py + (float) Math.sin(an) * (150 + (i % 5) * 45), false);
+                    e.hp = e.maxHp = 100000;
+                    e.spd = 0;
+                }
+                int kills0 = g.kills, seen = 0, hit = 0;
+                boolean shotDone = false;
+                float dmg0 = 0;
+                for (int i = 0; i < 420; i++) {
+                    g.inv = 1;
+                    g.hp = g.maxHp;
+                    g.joyX = g.joyY = 0;
+                    g.update(0.0166f);
+                    if (g.state != Game.RUN) bot(g, 0.0166f, true);
+                    boolean now = want[q] == 0 ? i == 120 : false;
+                    for (int k = 0; k < g.ffx.size(); k++) if ((int) g.ffx.get(k)[0] == want[q] && g.ffx.get(k)[4] < g.ffx.get(k)[5] * 0.75f) now = true;
+                    if (q == 2 && i == 90 && !shotDone) { frame(0.001f); shot("ffx" + q + "a"); }
+                    if (q == 4 && !g.shots.isEmpty() && seen == 0) { seen = 1; frame(0.001f); shot("ffx" + q + "a"); }
+                    if (now && !shotDone) { shotDone = true; frame(0.001f); shot("ffx" + q); }
+                }
+                float lost = 0;
+                for (int i = 0; i < g.enemies.size(); i++) lost += 100000 - g.enemies.get(i).hp;
+                System.out.println(Data.SPELL[fus[q]] + " : effet vu " + shotDone + ", degats infliges en 7 s " + (int) lost + ", sans autre sort");
+            }
+            System.exit(0);
+        }
+        if (mode.equals("killxp")) {
+            Game g = v.g;
+            g.start(0);
+            g.enemies.clear();
+            g.picks.clear();
+            Game.Enemy e = g.spawn(3, g.px + 600, g.py, false);
+            float before = g.xp, blue = Data.EN[3][4];
+            g.netKill(e);
+            System.out.println("XP d'un bleu pour ce monstre " + blue + ", XP gagnee au kill " + (g.xp - before) + ", multiplicateur d'XP " + g.xpMul);
+            System.exit(0);
+        }
+        if (mode.equals("heroes")) {
+            Game g = v.g;
+            v.sv.gems = 130;
+            v.sv.classes = 1 | 2 | 8;
+            v.sv.cls = 0;
+            v.screen = GameView.CHARS;
+            for (int i = 0; i < 20; i++) frame(0.05f);
+            shot("h_salle");
+            // mage 7 (Alchimiste) : deuxieme rang, deuxieme case
+            tap(18 + 116 + 52, 140 + 118 + 54);
+            for (int i = 0; i < 6; i++) frame(0.05f);
+            shot("h_alchimiste");
+            System.out.println("mage regarde : prix " + (-Data.CLASS_PRICE[7]) + " gemmes, gemmes " + v.sv.gems + ", possede " + v.sv.hasClass(7));
+            tap(510, 386 + 16 + 347);
+            for (int i = 0; i < 4; i++) frame(0.05f);
+            System.out.println("apres achat : gemmes " + v.sv.gems + ", possede " + v.sv.hasClass(7) + ", mage actuel " + Data.CLASS[v.sv.cls]);
+            tap(18 + 5 * 116 + 52, 140 + 118 + 54);
+            for (int i = 0; i < 4; i++) frame(0.05f);
+            tap(510, 386 + 16 + 347);
+            for (int i = 0; i < 4; i++) frame(0.05f);
+            shot("h_trop_cher");
+            System.out.println("achat sans assez de gemmes (" + Data.CLASS[11] + ") : gemmes " + v.sv.gems + ", possede " + v.sv.hasClass(11));
+            // chaque mage demarre et joue 20 s
+            for (int cl = 0; cl < Data.N_CLASS; cl++) {
+                v.sv.cls = cl;
+                g.start(0);
+                for (int i = 0; i < 1200; i++) { g.update(0.0166f); if (g.state != Game.RUN) bot(g, 0.0166f, true); }
+                String sp0 = "";
+                for (int k = 0; k < Data.N_SPELL; k++) if (g.sp[k] > 0) sp0 += Data.SPELL[k] + " " + g.sp[k] + ", ";
+                System.out.println(Data.CLASS[cl] + " : vie " + (int) g.maxHp + " recharge " + g.cdMul + " zone " + g.areaMul + " crit " + g.crit + " xp " + g.xpMul + " armure " + g.armor + " etoiles " + g.star + " | " + sp0);
+            }
+            // fusion : les deux sorts consommes ne reviennent jamais
+            v.sv.cls = 0;
+            g.start(0);
+            for (int k = 0; k < Data.N_SPELL; k++) g.sp[k] = 0;
+            int[] f = Data.FUSION[0];
+            g.sp[f[1]] = g.sp[f[2]] = Data.SPELL_MAX;
+            g.pendingLv = 1;
+            g.state = Game.LEVELUP;
+            g.rollChoices();
+            g.fuse(0);
+            int bad = 0, rolls = 0;
+            for (int i = 0; i < 2000; i++) {
+                g.rollChoices();
+                rolls++;
+                for (int k = 0; k < g.nChoice; k++) if (g.choice[k] == f[1] || g.choice[k] == f[2]) bad++;
+            }
+            System.out.println("apres " + Data.SPELL[f[0]] + " : " + rolls + " tirages, " + Data.SPELL[f[1]] + " ou " + Data.SPELL[f[2]] + " reproposes " + bad + " fois");
+            System.exit(0);
+        }
+        if (mode.equals("shake")) {
+            // part de secousse sur 60 s avec les deux eveils qui secouaient sans fin, puis avec chaque fusion
+            Game g = v.g;
+            for (int q = 0; q < 8; q++) {
+                g.endless = true;
+                g.start(0);
+                if (q == 0) { g.ray = 7; g.rayEvo = 2; }
+                else if (q == 1) { g.star = 7; g.starEvo = 2; }
+                else g.sp[Data.F_ERUPTION + q - 2] = 1;
+                int on = 0, n = 3600;
+                float max = 0;
+                for (int i = 0; i < n; i++) {
+                    g.inv = 1;
+                    g.hp = g.maxHp;
+                    g.update(0.0166f);
+                    if (g.state != Game.RUN) bot(g, 0.0166f, true);
+                    if (g.shake > 0) on++;
+                    max = Math.max(max, g.shake);
+                }
+                System.out.println((q == 0 ? "Rayon eveille" : q == 1 ? "Etoiles eveillees" : Data.SPELL[Data.F_ERUPTION + q - 2]) + " : ecran secoue " + (100 * on / n) + " % du temps, secousse la plus longue " + max + " s");
+            }
+            System.exit(0);
+        }
+        if (mode.equals("bossresume")) {
+            Game g = v.g;
+            float[] quit = {100, 250, 400, 185};
+            for (int q = 0; q < quit.length; q++) {
+                g.endless = true;
+                g.start(0);
+                int spawns = 0;
+                boolean had = false;
+                String log = "";
+                while (g.time < quit[q] || (q == 3 && g.boss == null && g.time < 181)) {
+                    g.inv = 1; g.hp = g.maxHp;
+                    g.update(0.0166f);
+                    if (g.state != Game.RUN) bot(g, 0.0166f, true);
+                    if (g.boss != null && !had) log += " boss a " + (int) g.time + " s,";
+                    had = g.boss != null;
+                    if (q == 3 && g.boss != null) break;
+                    if (g.boss != null) { g.boss.hp = 1; }
+                }
+                boolean inFight = g.boss != null;
+                String snap = g.snapshot();
+                float tq = g.time;
+                g.start(0);
+                boolean ok = g.restore(snap);
+                had = false;
+                String after = "";
+                float realT = 0;
+                while (g.time < tq + 200 && realT < 400) {
+                    g.inv = 1; g.hp = g.maxHp;
+                    g.update(0.0166f);
+                    realT += 0.0166f;
+                    if (g.state != Game.RUN) bot(g, 0.0166f, true);
+                    if (g.boss != null && !had) after += " boss a " + (int) g.time + " s,";
+                    had = g.boss != null;
+                    if (g.boss != null) g.boss.hp = 1;
+                }
+                System.out.println("quitte a " + (int) tq + " s" + (inFight ? " (en plein boss)" : "") + " | avant :" + log + " | apres reprise (" + ok + ") :" + after);
+            }
+            System.exit(0);
+        }
+        if (mode.equals("multi")) {
+            // salon multijoueur avec de vrais appuis, contre un serveur relais local (argument : son adresse)
+            v.lobbyUrl = a.length > 3 ? a[3] : "ws://127.0.0.1:18123/";
+            v.sv.pseudo = "";
+            frame(0.016f);
+            shot("m0_accueil");
+            tap(360, VH - 254);
+            System.out.println("ecran multijoueur : " + (v.screen == GameView.MULTI));
+            shot("m1_clavier");
+            float ky = Math.max(400, VH - 620);
+            String[] rows = {"1234567890", "AZERTYUIOP", "QSDFGHJKLM", "WXCVBN-_"};
+            for (char ch : "MARTIN5".toCharArray()) {
+                for (int r = 0; r < 4; r++) {
+                    int i = rows[r].indexOf(ch);
+                    if (i >= 0) tap((720 - rows[r].length() * 66) / 2f + i * 66 + 33, ky + r * 88 + 40);
+                }
+            }
+            tap(190, ky + 4 * 88 + 50);
+            tap(530, ky + 4 * 88 + 50);
+            System.out.println("pseudo saisi (MARTIN5 moins un efface) : " + v.sv.pseudo);
+            netWait(200);
+            System.out.println("connecte : " + (v.lobby != null && v.lobby.online()) + ", pseudo confirme : " + (v.lobby == null ? "" : v.lobby.pseudo));
+            shot("m2_salon");
+            Lobby lea = new Lobby(v.lobbyUrl, "Léa"), tom = new Lobby(v.lobbyUrl, "Tom");
+            for (int i = 0; i < 100; i++) { lea.update(0.016f); tom.update(0.016f); Thread.sleep(10); }
+            lea.create(2, 1);
+            for (int i = 0; i < 60; i++) { lea.update(0.016f); Thread.sleep(10); }
+            v.lobby.refresh();
+            netWait(80);
+            System.out.println("parties vues : " + v.lobby.rooms.size() + (v.lobby.rooms.isEmpty() ? "" : " (" + v.lobby.rooms.get(0).name + ", " + v.lobby.rooms.get(0).players + "/4)"));
+            shot("m3_liste");
+            tap(300, 640);
+            netWait(80);
+            for (int i = 0; i < 30; i++) lea.update(0.016f);
+            System.out.println("entre dans la partie de Léa : " + v.lobby.inRoom() + ", place " + v.lobby.slot + ", hote ? " + v.lobby.isHost() + ", vu par Léa : " + java.util.Arrays.toString(lea.names));
+            shot("m4_salle");
+            tap(586, 770);
+            netWait(60);
+            System.out.println("un invite ne peut pas changer la difficulte : " + (v.lobby.diff == 2));
+            float by = Math.max(688 + 44 + 96 + 70, VH - 200);
+            tap(360, by + 138);
+            netWait(60);
+            System.out.println("quitte : " + !v.lobby.inRoom());
+            lea.leave();
+            for (int i = 0; i < 30; i++) { lea.update(0.016f); Thread.sleep(10); }
+            tap(130, 336);
+            tap(360, 436);
+            netWait(80);
+            System.out.println("cree sa partie : " + v.lobby.inRoom() + ", hote ? " + v.lobby.isHost() + ", code " + v.lobby.code + ", difficulte " + v.lobby.diff);
+            lea.join(v.lobby.code);
+            tom.join(v.lobby.code.toLowerCase());
+            for (int i = 0; i < 60; i++) { lea.update(0.016f); tom.update(0.016f); Thread.sleep(10); }
+            netWait(60);
+            tap(586, 770);
+            netWait(60);
+            for (int i = 0; i < 30; i++) { lea.update(0.016f); tom.update(0.016f); Thread.sleep(5); }
+            System.out.println("joueurs : " + java.util.Arrays.toString(v.lobby.names) + ", difficulte changee par l'hote et vue par Léa : " + v.lobby.diff + " / " + lea.diff);
+            v.sv.realmsOpen = 3;
+            tap(500, 858);
+            netWait(50);
+            for (int i = 0; i < 30; i++) { lea.update(0.016f); Thread.sleep(5); }
+            System.out.println("royaume change par l'hote : " + Data.REALM[v.lobby.realm] + ", vu par Lea : " + Data.REALM[lea.realm]);
+            tap(70, 858);
+            tap(70, 858);
+            netWait(50);
+            System.out.println("deux fois en arriere : " + Data.REALM[v.lobby.realm]);
+            shot("m5_hote");
+            v.onBack();
+            for (int i = 0; i < 60; i++) { lea.update(0.016f); frame(0.016f); Thread.sleep(10); }
+            System.out.println("l'hote quitte : hote hors partie " + !v.lobby.inRoom() + ", Léa hors partie " + !lea.inRoom() + " (" + lea.error + ")");
+            v.onBack();
+            System.out.println("retour accueil : " + (v.screen == GameView.HOME) + ", connexion fermee : " + (v.lobby == null));
+            // serveur injoignable
+            v.lobbyUrl = "ws://127.0.0.1:1/";
+            tap(360, VH - 254);
+            netWait(60);
+            System.out.println("serveur injoignable : " + v.lobby.error);
+            shot("m7_erreur");
+            System.exit(0);
+        }
+        if (mode.equals("flow")) {
+            // enchainement d'une partie avec de vrais appuis : accueil, royaume, joystick, pause, abandon, rejouer
+            frame(0.016f);
+            v.updateAvailable = true;
+            shot("home_update");
+            v.updateAvailable = false;
+            tap(360, VH - 370);
+            float arrowY = 190;
+            shot("r0_royaume");
+            tap(630, arrowY);
+            tap(200, VH - 105);
+            shotNow("toast", 2);
+            System.out.println("royaume verrouille touche : ecran=" + v.screen + " (1 = toujours sur les royaumes)");
+            tap(90, arrowY);
+            tap(200, VH - 105);
+            System.out.println("classique : sans limite ? " + v.g.endless);
+            Game g = v.g;
+            System.out.println("partie lancee : ecran=" + v.screen + " etat=" + g.state);
+            float x0 = g.px, y0 = g.py;
+            v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 300 * v.sc, 1200 * v.sc));
+            v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 380 * v.sc, 1200 * v.sc));
+            for (int i = 0; i < 60; i++) frame(0.016f);
+            shotNow("stick", 1);
+            v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 380 * v.sc, 1200 * v.sc));
+            System.out.println("joystick vers la droite pendant 1 s : dx=" + Math.round(g.px - x0) + " dy=" + Math.round(g.py - y0));
+            v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, (VW() - 56) * v.sc, 68 * v.sc));
+            v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, (VW() - 56) * v.sc, 68 * v.sc));
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            System.out.println("bouton pause : pause=" + v.paused);
+            float t0 = g.time;
+            for (int i = 0; i < 30; i++) frame(0.016f);
+            System.out.println("temps fige pendant la pause : " + (g.time == t0));
+            tap(360, VH / 2 + 273);
+            System.out.println("apres Reprendre : pause=" + v.paused);
+            v.onBack();
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            tap(360, VH / 2 + 363);
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            System.out.println("apres Abandonner : etat=" + g.state + " (2 = fin de partie)");
+            shot("flow_over");
+            tap(215, VH / 2 + 314);
+            System.out.println("apres Rejouer : ecran=" + v.screen + " etat=" + g.state + " temps=" + g.time);
+            // coffre : trois artefacts proposes, appui sur la deuxieme carte
+            int coins = g.runCoins;
+            float hp0 = g.maxHp;
+            g.chestQueue = 1;
+            for (int i = 0; i < 50; i++) frame(0.016f);
+            String offered = g.nArt + " cartes : " + Data.ART[g.artChoice[0]] + " / " + Data.ART[g.artChoice[1]] + " / " + Data.ART[g.artChoice[2]];
+            int want = g.artChoice[1];
+            float y = Math.max(8, (VH - (210 + 3 * 222)) / 2) + 210;
+            System.out.println("coffre : etat=" + g.state + " (3 = choix d'artefact), " + offered);
+            tap(360, y + 222 + 98);
+            System.out.println("appui carte 2 -> etat=" + g.state + ", artefact obtenu=" + (g.art[want] ? Data.ART[want] : "AUCUN") + ", total=" + g.artCount + ", pieces gagnees=" + (g.runCoins - coins));
+            return;
+        }
+        if (mode.equals("ui")) {
+            v.sv.coins = 90000;
+            v.sv.gems = 4000;
+            frame(0.016f);
+            // boutique : potion, sac, puis toutes les reliques en faisant defiler
+            tap(100, VH - 110);
+            tap(600, 250);
+            tap(600, 380);
+            for (int k = 0; k < 9; k++) {
+                for (int yy = 300; yy < VH - 60; yy += 120) tap(600, yy);
+                drag(360, VH - 200, VH - 700);
+            }
+            System.out.println("boutique : potions=" + v.sv.potions + " reliques=" + Integer.toBinaryString(v.sv.relics) + " pieces=" + v.sv.coins + " gemmes=" + v.sv.gems);
+            tap(54, 58);
+            // recherche ADN : points, puis recherches dans chaque onglet
+            tap(270, VH - 110);
+            int coins0 = v.sv.coins;
+            for (int k = 0; k < 10; k++) tap(560, 172);
+            System.out.println("achat de points ADN : adn=" + v.sv.adn + " pieces depensees=" + (coins0 - v.sv.coins) + " (attendu 60+65+...+105 = 825), prix suivant=" + Data.adnPrice(v.sv.adnBought));
+            v.sv.adn = 5000;
+            shot("ui_lab0");
+            // glisser d'un doigt deplace la carte ; les boutons + et - changent le zoom
+            float[] p0 = v.labScreen(0);
+            v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 300 * v.sc, 700 * v.sc));
+            for (int q = 1; q <= 10; q++) { v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, (300 + q * 12) * v.sc, (700 + q * 6) * v.sc)); frame(0.016f); }
+            v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 420 * v.sc, 760 * v.sc));
+            for (int i = 0; i < 10; i++) frame(0.016f);
+            float[] p1 = v.labScreen(0);
+            System.out.printf("carte glissee de (120, 60) : un talent passe de (%.0f, %.0f) a (%.0f, %.0f)%n", p0[0], p0[1], p1[0], p1[1]);
+            tap(664, 236 + 60);
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            float[] p2 = v.labScreen(1), p3 = v.labScreen(3);
+            tap(664, 236 + 146);
+            tap(664, 236 + 146);
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            float[] p4 = v.labScreen(1), p5 = v.labScreen(3);
+            System.out.printf("ecart entre deux talents : %.0f apres +, %.0f apres deux fois -%n", Math.abs(p2[0] - p3[0]), Math.abs(p4[0] - p5[0]));
+            tap(664, 236 + 232);
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            // l'ordre suit les dependances : chaque talent est touche sur la carte, puis recherche cinq fois
+            for (int t = 0; t < 4; t++) {
+                for (int k : Data.TAB_NODES[t]) {
+                    float[] at = v.labScreen(k);
+                    if (at[1] < 250 || at[1] > VH - 280 || at[0] < 20 || at[0] > 600) {
+                        // hors de l'ecran : retour a la vue d'ensemble
+                        tap(664, 236 + 232);
+                        for (int i = 0; i < 40; i++) frame(0.016f);
+                        at = v.labScreen(k);
+                    }
+                    tap(at[0], at[1]);
+                    for (int i = 0; i < 40; i++) frame(0.016f);
+                    for (int q = 0; q < 5; q++) tap(200, VH - 62);
+                }
+            }
+            shot("ui_lab");
+            System.out.println("adn=" + v.sv.adn + " talents=" + java.util.Arrays.toString(v.sv.talent));
+            tap(54, 58);
+            // personnages : debloquer, choisir, equiper des reliques
+            tap(440, VH - 110);
+            for (int c = 1; c < 6; c++) {
+                tap(16 + c * 116 + 50, 180);
+                tap(510, 574);
+            }
+            for (int c = 0; c < 6; c++) {
+                tap(16 + c * 116 + 50, 180);
+                shot("ui_cls" + c);
+            }
+            tap(16 + 2 * 116 + 50, 180);
+            tap(500, 574);
+            drag(360, VH - 300, VH - 900);
+            shot("ui_chars");
+            System.out.println("classes=" + Integer.toBinaryString(v.sv.classes) + " cls=" + v.sv.cls + " equip=" + java.util.Arrays.toString(v.sv.equip));
+            tap(54, 58);
+            tap(440, VH - 110);
+            tap(130, 900);
+            shot("ui_pick");
+            tap(360, 1270);
+            System.out.println("apres choix : equip=" + java.util.Arrays.toString(v.sv.equip));
+            tap(360, 900);
+            tap(360, 1166);
+            System.out.println("apres retrait : equip=" + java.util.Arrays.toString(v.sv.equip));
+            shot("ui_pick2");
+            System.out.println("equip=" + java.util.Arrays.toString(v.sv.equip));
+            tap(54, 58);
+            // parametres : bascules puis effacement
+            tap(VW() - 56, 56);
+            for (int k = 0; k < 6; k++) tap(360, 188 + k * 98);
+            shot("ui_opts");
+            for (int k = 0; k < 3; k++) tap(468, 188);
+            for (int k = 0; k < 12; k++) tap(468, 286);
+            tap(660, 286);
+            shot("ui_volume");
+            System.out.println("reglages : musique=" + v.sv.musicVol + " % (3 appuis sur -) sons=" + v.sv.soundVol + " % (12 appuis sur - puis 1 sur +) qualite=" + v.sv.quality);
+            tap(360, 776);
+            System.out.println("sorts des coequipiers apres un appui : " + v.sv.mateFx);
+            tap(360, 776);
+            tap(360, 874);
+            System.out.println("effets des coequipiers apres un appui : " + v.sv.mateAura);
+            tap(360, 874);
+            tap(360, 972);
+            int l1 = v.sv.lang;
+            tap(360, 972);
+            System.out.println("langue : un appui -> " + Lang.NAME[l1] + ", un autre -> " + Lang.NAME[v.sv.lang]);
+            tap(360, 1080);
+            shot("ui_reset");
+            tap(360, 1080);
+            System.out.println("apres effacement : pieces=" + v.sv.coins + " reliques=" + v.sv.relics + " classes=" + v.sv.classes);
+            // retour, pause, abandon
+            v.onBack();
+            tap(360, VH - 370);
+            tap(520, VH - 105);
+            System.out.println("ecran=" + v.screen + " etat=" + v.g.state);
+            for (int i = 0; i < 120; i++) frame(0.016f);
+            v.onBack();
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            shot("ui_pause");
+            tap(360, VH / 2 + 363);
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            System.out.println("apres abandon : etat=" + v.g.state + " ecran=" + v.screen);
+            tap(500, VH / 2 + 310);
+            System.out.println("apres Accueil : ecran=" + v.screen);
+            // ecran de niveau : Relancer, Repos, puis choix d'une carte, avec de vrais appuis
+            tap(360, VH - 370);
+            tap(520, VH - 105);
+            Game g = v.g;
+            for (int round = 0; round < 3; round++) {
+                while (g.state != Game.LEVELUP && g.state != Game.DEAD && g.time < 400) bot(g, 0.0166f, true);
+                for (int i = 0; i < 40; i++) frame(0.016f);
+                int n = g.nChoice;
+                float y = Math.max(8, (VH - 80 - (210 + n * 222 + 90)) / 2) + 210;
+                float yb = y + n * 222 + 6 + 33;
+                int sum = 0;
+                for (int q : g.sp) sum += q;
+                for (int q : g.pas) sum += q;
+                g.hp = g.maxHp * 0.5f;
+                String before = "niveau=" + g.level + " attente=" + g.pendingLv + " relances=" + g.rerolls + " vie=" + Math.round(g.hp / g.maxHp * 100) + "% total=" + sum + " cartes=" + n;
+                if (round == 0) {
+                    shot("ui_level");
+                    tap(190, yb);
+                } else if (round == 1) {
+                    tap(g.rerolls > 0 ? 530 : 360, yb);
+                } else {
+                    tap(360, y + 222 + 98);
+                }
+                for (int i = 0; i < 40; i++) frame(0.016f);
+                if (round == 0) tap(530 - (g.rerolls > 0 ? 0 : 170), yb);
+                sum = 0;
+                for (int q : g.sp) sum += q;
+                for (int q : g.pas) sum += q;
+                System.out.println((round == 0 ? "Relancer puis Repos" : round == 1 ? "Repos" : "Carte 2") + " : " + before + "  ->  etat=" + g.state + " attente=" + g.pendingLv + " relances=" + g.rerolls
+                        + " vie=" + Math.round(g.hp / g.maxHp * 100) + "% total=" + sum);
+                while (g.state == Game.LEVELUP) g.choose(0);
+            }
+            return;
+        }
+        // ---- captures
+        frame(0.016f);
+        shot("home");
+        v.sv.coins = 4200;
+        v.sv.gems = 130;
+        v.sv.realmsOpen = 3;
+        v.sv.best[0] = 205;
+        v.sv.bossKills[0] = 1;
+        v.sv.seen[0] = 120;
+        v.sv.seen[2] = 44;
+        v.sv.seen[19] = 1;
+        v.sv.relics = (1 << 11) | (1 << 0) | (1 << 2);
+        v.sv.equip[0] = 11;
+        v.sv.talent[0] = 3;
+        v.sv.talent[1] = 1;
+        v.sv.talent[6] = 4;
+        v.sv.adn = 7;
+        v.sv.clsXp[0] = 800;
+        tap(360, VH - 370);
+        shot("realms");
+        tap(54, 58);
+        tap(100, VH - 110);
+        shotNow("anim_shop", 6);
+        shot("shop");
+        drag(360, 1200, 500);
+        shot("shop2");
+        tap(54, 58);
+        tap(270, VH - 110);
+        tap(190, 384);
+        shot("lab");
+        tap(620, 260);
+        shot("lab2");
+        tap(54, 58);
+        tap(440, VH - 110);
+        shot("chars");
+        tap(306, 180);
+        shot("chars2");
+        tap(54, 58);
+        tap(620, VH - 110);
+        shot("wiki");
+        tap(186, 150);
+        shot("wiki1");
+        tap(302, 150);
+        shot("wiki2");
+        tap(418, 150);
+        shot("wiki3");
+        tap(650, 150);
+        tap(92 + 2 * 134, 218 + 182 + 62 + 4 * 134);
+        shot("wiki5");
+        tap(54, 58);
+        tap(VW() - 56, 56);
+        shot("opts");
+        tap(54, 58);
+        // ---- partie
+        int realm = a.length > 3 ? Integer.parseInt(a[3]) : 0;
+        v.sv.cls = a.length > 4 ? Integer.parseInt(a[4]) : 0;
+        v.sv.classes = 63;
+        v.sv.realmsOpen = 5;
+        tap(360, VH - 370);
+        v.g.start(realm);
+        v.screen = GameView.PLAY;
+        sim(12, true);
+        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 300 * v.sc, 1200 * v.sc));
+        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 340 * v.sc, 1170 * v.sc));
+        shot("play_early");
+        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 340 * v.sc, 1170 * v.sc));
+        boolean lv = false;
+        Game g = v.g;
+        while (g.time < 80) {
+            if (g.state == Game.LEVELUP && !lv && g.level > 3) {
+                shotNow("anim_level", 9);
+                shot("levelup");
+                // doigt pose sur la deuxieme carte, sans relacher : elle doit s'eclaircir
+                v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 360 * v.sc, (VH / 2 + 40) * v.sc));
+                shot("press");
+                v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_CANCEL, 360 * v.sc, (VH / 2 + 40) * v.sc));
+                lv = true;
+            }
+            bot(g, 0.0166f, true);
+        }
+        shot("play_mid");
+        sim(128, true);
+        g.dayT = 105;
+        sim(133, true);
+        shot("play_night");
+        sim(190, true);
+        shot("play_boss");
+        sim(300, true);
+        g.sp[Data.S_METEOR] = 3;
+        g.sp[Data.S_QUAKE] = 3;
+        g.sp[Data.S_NOVA] = 3;
+        g.sp[Data.S_WHIRL] = 3;
+        g.pendingLv++;
+        g.choices = 4;
+        g.rollChoices();
+        shot("legend");
+        while (g.state == Game.LEVELUP) g.choose(0);
+        // etoiles gardiennes : six etoiles, l'ecran d'eveil, puis chacun des trois eveils en jeu
+        g.star = 6;
+        sim(g.time + 3, true);
+        shot("stars6");
+        g.star = 7;
+        g.evoWhich = 0;
+        g.state = Game.EVOLVE;
+        shot("evo0");
+        tap(360 + (float) Math.cos(Math.toRadians(30)) * 172, Math.max(90, VH * 0.11f) + 280 + 75);
+        shot("evo1");
+        tap(360, Math.min(VH - 130, Math.max(90, VH * 0.11f) + 250 + 300 + 280) + 40);
+        System.out.println("eveil choisi par appuis : " + g.starEvo + " (2 = constellation) etat=" + g.state);
+        for (int evo = 1; evo <= 3; evo++) {
+            g.starEvo = evo;
+            g.novaT = evo == 3 ? 4.2f : 0;
+            sim(g.time + (evo == 3 ? 0.15f : 2f), true);
+            shot("star_evo" + evo);
+        }
+        // rayon arcanique et rochers : chaque eveil en jeu, et leurs ecrans de choix
+        for (int evo = 0; evo <= 3; evo++) {
+            g.ray = evo == 0 ? 5 : 7;
+            g.rayEvo = evo;
+            g.sp[Data.S_BOULDER] = evo == 0 ? 5 : 7;
+            g.rockEvo = evo;
+            sim(g.time + 2.05f, true);
+            shot("ray_evo" + evo);
+        }
+        for (int w = 1; w <= 2; w++) {
+            g.evoWhich = w;
+            g.state = Game.EVOLVE;
+            for (int i = 0; i < 40; i++) frame(0.016f);
+            tap(360, Math.max(90, VH * 0.11f) + 280 - 150);
+            shot("evo_w" + w);
+            g.state = Game.RUN;
+        }
+        for (int i = 0; i < 12; i++) g.pick(Game.PK_XP, g.px - 150 + i * 28, g.py + 120, 2);
+        for (int i = 0; i < 8; i++) g.picks.get(g.picks.size() - 1 - i).tier = i < 4 ? 1 : 2;
+        shot("xp_rares");
+        g.chestQueue = 1;
+        g.rollArtifacts();
+        shot("chest");
+        g.chooseArtifact(0);
+        for (int q = 20; q < 28; q++) g.art[q] = true;
+        g.artCount += 8;
+        v.onBack();
+        shot("pause_art");
+        v.onBack();
+        g.choose(0);
+        g.sp[Data.F_BLIZZARD] = 1;
+        g.sp[Data.F_BLACKHOLE] = 1;
+        g.sp[Data.F_JUDGMENT] = 1;
+        g.sp[Data.S_BOULDER] = 4;
+        g.sp[Data.S_SHIELD] = 2;
+        g.wTarget = 1;
+        g.weather = 2;
+        g.weatherT = 60;
+        sim(330, true);
+        shot("play_late");
+        System.out.println("late: t=" + g.time + " lvl=" + g.level + " kills=" + g.kills + " enemies=" + g.enemies.size() + " parts=" + g.ps.n + " | " + build(g));
+        v.paused = true;
+        shot("pause");
+        v.paused = false;
+        g.finish();
+        shot("over");
+    }
+
+    static float VW() {
+        return GameView.VW;
+    }
+}
